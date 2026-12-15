@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>iOS 拟真轨迹模拟工具 · Track Simulator</title>
+  <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Control Sidebar -->
+    <aside class="sidebar">
+      <header class="brand-header">
+        <div class="brand-title-row">
+          <div class="brand-mark">
+            <span class="pulse-dot" id="wsDot"></span>
+            <h1>iOS 拟真轨迹模拟</h1>
+          </div>
+          <span class="badge badge-neutral" id="wsBadge">连接中…</span>
+        </div>
+        <p class="brand-sub">Catmull-Rom 平滑弯道 · GCJ-02→WGS-84 实时纠偏 · pymobiledevice3 持久通道</p>
+      </header>
+
+      <div class="sidebar-scroll">
+        <!-- 1. Run Mode & Device Status -->
+        <section class="card">
+          <div class="card-head">
+            <h2>1. 运行模式与 iOS 设备</h2>
+            <button class="btn btn-xs btn-ghost" id="btnRefreshDevices" title="重新检测 tunneld 与 USB 设备">刷新状态</button>
+          </div>
+
+          <div class="segmented" role="group" aria-label="运行模式">
+            <button class="seg-btn active" id="modeDryRun" data-mode="dry">
+              仅网页演练 (Dry-Run)
+            </button>
+            <button class="seg-btn" id="modeRealIOS" data-mode="ios">
+              连接 iPhone 推送
+            </button>
+          </div>
+
+          <div class="device-box" id="devicePanel">
+            <div class="status-row">
+              <span class="status-label">tunneld 隧道 (iOS 17+)</span>
+              <span class="badge badge-warn" id="tunneldBadge">检测中…</span>
+            </div>
+            <div class="status-row">
+              <span class="status-label">目标设备</span>
+              <select id="deviceSelect" class="input-select">
+                <option value="">自动选择可用设备</option>
+              </select>
+            </div>
+            <div class="device-actions">
+              <button class="btn btn-sm btn-secondary" id="btnStartTunneld">一键启动 tunneld</button>
+              <button class="btn btn-sm btn-danger-outline" id="btnClearLocation">一键恢复真实定位</button>
+            </div>
+            <div class="hint-box" id="deviceGuidance">
+              演练模式下无需插手机，可先在地图上观察平滑弯道、配速曲线与法线漂移效果。
+            </div>
+            <div class="cmd-row" id="tunneldCmdWrap" hidden>
+              <code id="tunneldCmdText"></code>
+              <button class="btn btn-xs btn-ghost" id="btnCopyCmd">复制</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 2. Track Drawing & Presets -->
+        <section class="card">
+          <div class="card-head">
+            <h2>2. 操场描点与路线预设</h2>
+            <span class="badge badge-info" id="lapLengthBadge">单圈 -- m</span>
+          </div>
+
+          <div class="draw-toolbar">
+            <button class="btn btn-sm btn-toggle active" id="btnToggleDraw">描点模式：开</button>
+            <button class="btn btn-sm btn-ghost" id="btnUndoPoint">撤销</button>
+            <button class="btn btn-sm btn-ghost" id="btnReverseTrack" title="反转绕圈方向">方向：逆时针</button>
+            <button class="btn btn-sm btn-ghost" id="btnClearPoints">清空</button>
+          </div>
+
+          <div class="track-meta">
+            <span>控制点：<strong id="pointCount">0</strong> 个</span>
+            <span>折线周长：<strong id="polyLength">--</strong> m</span>
+            <span class="muted-tip">左键加点 · 拖动微调 · 右键删点</span>
+          </div>
+
+          <div class="jump-row">
+            <input type="text" id="jumpCoordInput" class="input-text" placeholder="定位跳转：纬度,经度 (如 40.0029,116.3324)" />
+            <button class="btn btn-sm btn-secondary" id="btnJumpCoord">定位</button>
+          </div>
+
+          <div class="divider"></div>
+
+          <div class="preset-save-row">
+            <input type="text" id="presetNameInput" class="input-text" placeholder="输入预设名称（如：南操场400m）" maxlength="64" />
+            <button class="btn btn-sm btn-secondary" id="btnSavePreset">保存预设</button>
+          </div>
+
+          <div class="preset-list" id="presetList">
+            <!-- Populated dynamically -->
+          </div>
+        </section>
+
+        <!-- 3. Realistic Motion Engine Parameters -->
+        <section class="card">
+          <div class="card-head">
+            <h2>3. 拟真运动引擎参数</h2>
+            <span class="badge badge-neutral" id="speedEquivBadge">3.03 m/s</span>
+          </div>
+
+          <!-- Target Mode -->
+          <div class="field-row">
+            <label>目标模式</label>
+            <div class="segmented segmented-sm">
+              <button class="seg-btn active" id="targetModeDistance" data-target="distance">总距离 (km)</button>
+              <button class="seg-btn" id="targetModeLaps" data-target="laps">目标圈数</button>
+            </div>
+          </div>
+
+          <div class="field-row" id="targetDistanceRow">
+            <label for="targetDistanceInput">目标总距离 (km)</label>
+            <input type="number" id="targetDistanceInput" class="input-num" value="2.0" min="0.1" max="50" step="0.1" />
+          </div>
+          <div class="field-row" id="targetLapsRow" hidden>
+            <label for="targetLapsInput">目标圈数 (圈)</label>
+            <input type="number" id="targetLapsInput" class="input-num" value="5" min="0.5" max="150" step="0.5" />
+          </div>
+
+          <!-- Base Pace -->
+          <div class="field-row">
+            <label>基准配速 (/km)</label>
+            <div class="pace-inputs">
+              <input type="number" id="paceMinInput" class="input-num input-num-sm" value="5" min="2" max="14" step="1" />
+              <span>分</span>
+              <input type="number" id="paceSecInput" class="input-num input-num-sm" value="30" min="0" max="59" step="1" />
+              <span>秒</span>
+            </div>
+          </div>
+
+          <!-- Pace Variation -->
+          <div class="slider-field">
+            <div class="slider-label-row">
+              <label for="paceVarRange">配速自然波动幅度</label>
+              <strong id="paceVarVal">±6.0%</strong>
+            </div>
+            <input type="range" id="paceVarRange" min="0" max="18" step="0.5" value="6" />
+          </div>
+
+          <!-- Normal Drift Radius -->
+          <div class="slider-field">
+            <div class="slider-label-row">
+              <label for="driftRadiusRange">GPS 法线漂移半径 <span class="sub-hint">(推荐 0.8–2.2m)</span></label>
+              <strong id="driftRadiusVal">1.6 m</strong>
+            </div>
+            <input type="range" id="driftRadiusRange" min="0" max="3.5" step="0.1" value="1.6" />
+          </div>
+
+          <!-- Tick Frequency & Jitter -->
+          <div class="dual-field">
+            <div>
+              <label for="tickHzInput">推送频率 (Hz)</label>
+              <input type="number" id="tickHzInput" class="input-num" value="1.0" min="0.5" max="2.0" step="0.1" />
+            </div>
+            <div>
+              <label for="jitterSecInput">间隔随机抖动 (±s)</label>
+              <input type="number" id="jitterSecInput" class="input-num" value="0.08" min="0" max="0.20" step="0.01" />
+            </div>
+          </div>
+
+          <!-- Dry-Run Speed Multiplier -->
+          <div class="field-row" id="dryRunSpeedRow">
+            <label>演练预览倍速 <span class="sub-hint">(仅 Dry-Run)</span></label>
+            <div class="speed-pills">
+              <button class="pill active" data-speed="1">1x</button>
+              <button class="pill" data-speed="2">2x</button>
+              <button class="pill" data-speed="5">5x</button>
+              <button class="pill" data-speed="10">10x</button>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Sticky Playback Controls -->
+      <footer class="control-footer">
+        <div class="run-status-line">
+          <span class="status-pill state-idle" id="simStatePill">待机</span>
+          <span class="status-msg" id="simMessage">加载默认 400m 跑道预设，可直接演练</span>
+        </div>
+        <div class="action-buttons">
+          <button class="btn btn-primary" id="btnStart">开始模拟</button>
+          <button class="btn btn-warn" id="btnPauseResume" disabled>暂停</button>
+          <button class="btn btn-danger" id="btnStop" disabled>结束并恢复</button>
+        </div>
+      </footer>
+    </aside>
+
+    <!-- Right Map + Telemetry Stage -->
+    <main class="stage">
+      <div class="map-wrap">
+        <div id="map"></div>
+
+        <!-- Floating Map Controls -->
+        <div class="map-overlay-top-left">
+          <div class="layer-switcher" id="layerSwitcher">
+            <button class="layer-btn active" data-layer="gaode_sat_label">高德卫星+路网</button>
+            <button class="layer-btn" data-layer="gaode_sat">纯卫星图</button>
+            <button class="layer-btn" data-layer="gaode_std">高德标准图</button>
+            <button class="layer-btn" data-layer="osm">OSM 备用</button>
+          </div>
+        </div>
+
+        <div class="map-overlay-top-right">
+          <button class="map-chip active" id="btnFollowDot" title="自动跟随模拟小蓝点">跟随蓝点：开</button>
+          <button class="map-chip" id="btnFitTrack" title="缩放居中显示跑道">居中跑道</button>
+          <button class="map-chip" id="btnClearTrail" title="清除地图上的历史尾迹">清空尾迹</button>
+        </div>
+      </div>
+
+      <!-- Bottom Live Telemetry & Pace Chart Deck -->
+      <section class="telemetry-deck">
+        <div class="metrics-grid">
+          <div class="metric-card">
+            <span class="metric-label">当前圈数</span>
+            <div class="metric-value" id="mLaps">0.00 <small>/ 5.00 圈</small></div>
+            <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label">已跑距离</span>
+            <div class="metric-value" id="mDistance">0.00 <small>km</small></div>
+            <div class="metric-sub" id="mDistanceSub">目标 2.00 km (0.0%)</div>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label">瞬时配速</span>
+            <div class="metric-value accent-cyan" id="mInstantPace">--'--"<small>/km</small></div>
+            <div class="metric-sub" id="mPhaseSub">等待开始</div>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label">平均配速</span>
+            <div class="metric-value" id="mAvgPace">--'--"<small>/km</small></div>
+            <div class="metric-sub" id="mSpeedSub">0.00 m/s · 间隔 --s</div>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label">已用 / 预计剩余</span>
+            <div class="metric-value" id="mTime">00:00 <small>/ --:--</small></div>
+            <div class="metric-sub" id="mDriftSub">法线漂移 0.00 m</div>
+          </div>
+          <div class="metric-card metric-card-coords">
+            <span class="metric-label">实时坐标纠偏监控</span>
+            <div class="coord-line"><span class="coord-tag tag-gcj">GCJ</span> <code id="mGcj">--</code></div>
+            <div class="coord-line"><span class="coord-tag tag-wgs">WGS</span> <code id="mWgs">--</code></div>
+          </div>
+        </div>
+
+        <div class="chart-panel">
+          <div class="chart-header">
+            <span class="chart-title">实时配速与 GPS 法线漂移曲线</span>
+            <div class="chart-legend">
+              <span><i class="swatch swatch-pace"></i>瞬时配速 (min/km)</span>
+              <span><i class="swatch swatch-base"></i>基准配速</span>
+              <span><i class="swatch swatch-drift"></i>法线漂移 (m)</span>
+            </div>
+          </div>
+          <canvas id="telemetryChart"></canvas>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Toast Container -->
+  <div class="toast-stack" id="toastStack"></div>
+
+  <script src="/static/vendor/leaflet/leaflet.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>
